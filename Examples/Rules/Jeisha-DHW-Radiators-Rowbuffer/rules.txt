@@ -1,5 +1,5 @@
 on System#Boot then
-   #maxPumpDutyQuiet = 112;
+   #maxPumpDutyQuiet = 108;
    #maxPumpDutyPower = 170;
    #maxPumpDutyBeforeDHW = #maxPumpDutyQuiet;
    @SetMaxPumpDuty = #maxPumpDutyQuiet;
@@ -64,7 +64,7 @@ on timer=10 then
          #offAtNight = 1;
          @SetHeatpump = 1;
       elseif $hour == 18 && #offAtNight == 1 && @Heatpump_State == 1 then
-         if @Operating_Mode_State == 0 && @Room_Thermostat_Temp > 21 && @Outside_Temp > 8 then
+         if @Operating_Mode_State == 0 && @Room_Thermostat_Temp > 22 && @Outside_Temp > 9 then
             #offAtNight = 2;
          end
          if @Operating_Mode_State == 1 then
@@ -84,13 +84,16 @@ on timer=10 then
          dhw_start();
       end
    end
+   if isset(@Heatpump_State) && isset(@Operating_Mode_State) && isset(@ThreeWay_Valve_State) && isset(@Main_Outlet_Temp) && isset(@Main_Target_Temp) && isset(@Z1_Heat_Request_Temp) && isset(@Z1_Cool_Request_Temp) && isset(@Quiet_Mode_Level) && isset(@Outside_Temp) && isset(@Room_Thermostat_Temp) then
+      throttle();
+   end
 end
 on dhw_start then
    #dhwStarted = 1;
    #smartPauseLock = 1;
    setTimer(25, 0);
    @SetHeatpump = 1;
-   if @Eva_Outlet_Temp <= 0 then
+   if @Eva_Outlet_Temp <= -2 then
       @SetForceDefrost = 1;
       setTimer(20, 540);
    else
