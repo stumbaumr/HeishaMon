@@ -173,6 +173,7 @@ PubSubClient mqtt_client(mqtt_wifi_client);
 
 
 bool firstConnectSinceBoot = true; //if this is true there is no first connection made yet
+bool hotspotAllowed = true; //the setup hotspot is open, so it is only started until the first connection after a boot or after new wifi settings
 
 struct timerqueue_t **timerqueue = NULL;
 int timerqueue_size = 0;
@@ -211,6 +212,7 @@ void setupETH() {
 */
 #if defined(ESP8266)
 void check_wifi() {
+  wifiRetryLoop(heishamonSettings.wifi_ssid, heishamonSettings.wifi_password);
   int wifistatus = WiFi.status();
   if ((wifistatus != WL_CONNECTED) && (WiFi.localIP())) {
     // special case where it seems that we are not connect but we do have working IP (causing the -1% wifi signal), do a reset.
@@ -239,14 +241,14 @@ void check_wifi() {
     */
     if ((heishamonSettings.wifi_ssid[0] != '\0') && ((unsigned long)(millis() - lastWifiRetryTimer) > WIFIRETRYTIMER)) {
       lastWifiRetryTimer = millis();
-      if ((WiFi.softAPSSID() == "") && (heishamonSettings.hotspot)) {
+      if ((WiFi.softAPSSID() == "") && heishamonSettings.hotspot && hotspotAllowed) {
         log_message(_F("WiFi lost, starting setup hotspot..."));
         WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
         WiFi.softAP(_F("HeishaMon-Setup"));
       }
       if ((wifistatus == WL_DISCONNECTED) && (WiFi.softAPgetStationNum() == 0)) {
         log_message(_F("Retrying configured WiFi, ..."));
-        wifiBeginStrongest(heishamonSettings.wifi_ssid, heishamonSettings.wifi_password);  // scan again, the old node may be gone
+        wifiRetryStrongest();  // scan again in the background, the old node may be gone; wifiRetryLoop() connects
       } else {
         log_message(_F("Reconnecting to WiFi failed. Waiting a few seconds before trying again."));
         WiFi.disconnect(true);
@@ -254,6 +256,7 @@ void check_wifi() {
     }
   }
   if (WiFi.localIP()) {  //WiFi connected
+    hotspotAllowed = false;
     if (WiFi.softAPSSID() != "") {
       log_message(_F("WiFi (re)connected, shutting down hotspot..."));
       WiFi.softAPdisconnect(true);
@@ -314,15 +317,15 @@ void check_wifi() {
 
     neoPixelState = pixels.Color(0, 0, 0); // normal operation
     lastWifiRetryTimer = millis();
+    hotspotAllowed = false;
 
     // Shut down hotspot if no longer needed
-    if ((WiFi.getMode() & WIFI_MODE_AP) &&
-        ((heishamonSettings.wifi_ssid[0] != '\0') || !heishamonSettings.hotspot)) {
+    if (WiFi.getMode() & WIFI_MODE_AP) {
 
       log_message(_F("WiFi or ETH connected, shutting down hotspot"));
       WiFi.softAPdisconnect(true);
       WiFi.mode(WIFI_STA);
-      if (wifistatus != WL_CONNECTED) { //it must be that ETH reconnected, so keep trying WiFi in the background
+      if ((wifistatus != WL_CONNECTED) && (heishamonSettings.wifi_ssid[0] != '\0')) { //it must be that ETH reconnected, so keep trying WiFi in the background
         WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
         if (heishamonSettings.wifi_password[0] == '\0') {
           WiFi.begin(heishamonSettings.wifi_ssid);
@@ -385,16 +388,25 @@ void check_wifi() {
   }
   lastWifiRetryTimer = millis();
 
+  bool useHotspot = heishamonSettings.hotspot && hotspotAllowed;
+
   // Ensure AP is running if allowed
-  if (heishamonSettings.hotspot && !(WiFi.getMode() & WIFI_MODE_AP)) {
+  if (useHotspot && !(WiFi.getMode() & WIFI_MODE_AP)) {
     log_message(_F("Starting setup hotspot"));
     WiFi.mode(WIFI_AP_STA);
     WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
     WiFi.softAP(_F("HeishaMon-Setup"));
   }
 
-  // Disable STA so next retry is clean and we wait WIFIRETRYTIMER so hotspot can do its thing
-  if (WiFi.getMode() != WIFI_AP) {
+  if (!useHotspot) {
+    // No hotspot to make room for, so restart STA and retry right away
+    if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) {
+      return; // let a pending wifi scan finish before dropping STA, otherwise it never gets a result
+    }
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_STA);
+    delay(50);
+  } else if (WiFi.getMode() != WIFI_AP) { // Disable STA so next retry is clean and we wait WIFIRETRYTIMER so hotspot can do its thing
     if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) {
       return; // let a pending wifi scan finish before dropping STA, otherwise it never gets a result
     }
@@ -555,7 +567,7 @@ void mqtt_reconnect()
       sprintf(topic, "%s/%s", heishamonSettings.mqtt_topic_base, mqtt_send_raw_value_topic);
       mqtt_client.subscribe(topic);
       sprintf(topic, "%s/%s", heishamonSettings.mqtt_topic_base, mqtt_willtopic);
-      mqtt_client.publish(topic, "Online");
+      mqtt_client.publish(topic, "Online", true);
       sprintf(topic, "%s/%s", heishamonSettings.mqtt_topic_base, mqtt_iptopic);
 #ifdef ESP8266
       mqtt_client.publish(topic, WiFi.localIP().toString().c_str(), true);
@@ -642,6 +654,15 @@ void log_message(char* string)
   strftime(timestring, 32, "%c", timeinfo);
   size_t len = strlen(string) + strlen(timestring) + 32; //+32 long enough to contain millis() and the json part later for websocket mesg
   char* log_line = (char *) malloc(len);
+  if (log_line == NULL) { // out of memory: only log to serial, which needs no buffer
+    if (heishamonSettings.logSerial1) {
+      loggingSerial.println(string);
+    }
+#ifdef ESP32
+    if (!inSetup) blinkNeoPixel(false);
+#endif
+    return;
+  }
   snprintf(log_line, len, "%s (%lu): %s", timestring, millis(), string);
 
   if (heishamonSettings.logSerial1) {
@@ -662,7 +683,7 @@ void log_message(char* string)
     }
   }
   //send log message to websocket
-  snprintf(log_line, len+12, "{\"logMsg\":\"%s (%lu): %s\"}", timestring, millis(), string);
+  snprintf(log_line, len, "{\"logMsg\":\"%s (%lu): %s\"}", timestring, millis(), string);
   websocket_write_all(log_line, strlen(log_line));
   free(log_line);
 #ifdef ESP32
@@ -1072,14 +1093,9 @@ void mqtt_callback(char* topic, byte* payload, unsigned int length) {
 	char* topic_command = topic + strlen(heishamonSettings.mqtt_topic_base) + 1; //strip base plus seperator from topic
     if (strcmp(topic_command, mqtt_send_raw_value_topic) == 0)
     { // send a raw hex string
-      byte *rawcommand;
-      rawcommand = (byte *) malloc(length);
-      memcpy(rawcommand, msg, length);
-
       sprintf_P(log_msg, PSTR("sending raw value"));
       log_message(log_msg);
-      send_command(rawcommand, length);
-      free(rawcommand);
+      send_command((byte *)msg, length); // msg is already our own copy of the payload
     } else if (strncmp(topic_command, mqtt_topic_s0, strlen(mqtt_topic_s0)) == 0)  // this is a s0 topic, check for watthour topic and restore it
     {
       char* topic_s0_watthour_port = topic_command + strlen(mqtt_topic_s0) + 15; //strip the first 17 "s0/WatthourTotal/" from the topic to get the s0 port
@@ -1088,7 +1104,7 @@ void mqtt_callback(char* topic, byte* payload, unsigned int length) {
       restore_s0_Watthour(s0Port, watthour);
       //unsubscribe after restoring the watthour values
       char mqtt_topic[256];
-      sprintf(mqtt_topic, "%s", topic);
+      snprintf(mqtt_topic, sizeof(mqtt_topic), "%s", topic);
       if (mqtt_client.unsubscribe(mqtt_topic)) {
         log_message(_F("Unsubscribed from S0 watthour restore topic"));
       }
@@ -1200,8 +1216,6 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
           client->route = 80; //for Android/Windows devices
         } else if (strcmp_P((char *)dat, PSTR("/hotspot-detect.html")) == 0 ) {
           client->route = 81;  //for Apple devices
-        } else if (strcmp_P((char *)dat, PSTR("/factoryreset")) == 0) {
-          client->route = 90;
         } else if (strcmp_P((char *)dat, PSTR("/gpio")) == 0) {
           client->route = 191;
         } else if (strcmp_P((char *)dat, PSTR("/command")) == 0) {
@@ -1213,9 +1227,11 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
           ((char *)client->userdata)[0] = 0;
           client->route = 100;
         } else if (client->route == 110) {
-          // Only accept settings POST requests
+          // Requests which are only accepted as POST
           if (strcmp_P((char *)dat, PSTR("/savesettings")) == 0) {
             client->route = 110;
+          } else if (strcmp_P((char *)dat, PSTR("/factoryreset")) == 0) {
+            client->route = 90;
           } else if (strcmp_P((char *)dat, PSTR("/saverules")) == 0) {
             client->route = 170;
             if (LittleFS.begin()) {
@@ -1280,7 +1296,7 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
               return handleJsonArgs(client, args, &heishamonSettings);
             } break;
           case 60: {
-              sprintf_P(log_msg, PSTR("Dallas alias changed address %s to alias %s"), args->name, args->value);
+              snprintf_P(log_msg, sizeof(log_msg), PSTR("Dallas alias changed address %s to alias %s"), args->name, args->value);
               log_message(log_msg);
               changeDallasAlias((char *)args->name, (char *)args->value);
               return 0;
@@ -1394,7 +1410,7 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
                   char md5[args->len + 1];
                   memset(&md5, 0, args->len + 1);
                   snprintf((char *)&md5, args->len + 1, "%.*s", args->len, args->value);
-                  sprintf_P(log_msg, PSTR("Firmware MD5 expected: %s"), md5);
+                  snprintf_P(log_msg, sizeof(log_msg), PSTR("Firmware MD5 expected: %s"), md5);
                   log_message(log_msg);
                   if (!Update.setMD5(md5)) {
                     log_message(_F("Failed to set expected update file MD5!"));
@@ -1551,6 +1567,9 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
                   } break;
                 case 113: {
                     webserver_send(client, 301, (char *)"text/plain", 0);
+                    // The redirect is the whole reply. Returning 0 here made the write loop call back with
+                    // route 113, which has no case of its own, so the default case sent the 301 a second time.
+                    return -1;
                   } break;
               }
               return 0;
@@ -1683,7 +1702,7 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
               return -1;
             } break;
           default: {
-              if (client->route != 0) {
+              if (client->route == 20) { // only the json output may be read by other websites
                 header->ptr += sprintf_P((char *)header->buffer, PSTR("Access-Control-Allow-Origin: *"));
               }
             } break;
@@ -1692,6 +1711,9 @@ int8_t webserver_cb(struct webserver_t *client, void *dat) {
       } break;
     case WEBSERVER_CLIENT_CLOSE: {
         switch (client->route) {
+          case 150: {
+              if (client->crosssite) Update.end(); // refused after the update was started, so stop it again
+            } break;
           case 100: {
               if (client->userdata != NULL) {
                 free(client->userdata);
@@ -1937,6 +1959,7 @@ void timer_cb(int nr) {
           ESP.restart();
         } break;
       case -3: {
+          hotspotAllowed = true; // the new wifi settings may be wrong
           setupWifi(&heishamonSettings);
           lastWifiRetryTimer = millis(); // give the new STA connection attempt a full WIFIRETRYTIMER window before check_wifi() can re-enable the hotspot
         } break;
@@ -2428,7 +2451,7 @@ void loop() {
 
     //Make sure the LWT is set to Online, even if the broker have marked it dead.
     sprintf_P(mqtt_topic, PSTR("%s/%s"), heishamonSettings.mqtt_topic_base, mqtt_willtopic);
-    mqtt_client.publish(mqtt_topic, "Online");
+    mqtt_client.publish(mqtt_topic, "Online", true);
 
 #ifdef ESP8266
     if (WiFi.isConnected()) {

@@ -397,6 +397,7 @@ input:disabled + .theme-slider-compact {
 .setting-input[type=password]{letter-spacing:2px}
 select.setting-input{appearance:auto}
 .setting-hint{font-size:11px;color:var(--text-muted);margin-left:8px}
+.setting-row > .setting-hint:only-child{grid-column:1/-1;margin-left:0;line-height:1.5}
 .setting-desc{grid-column:-2/-1;font-size:11px;color:var(--text-muted);margin-top:-10px;line-height:1.5}
 .setting-row .checkbox-wrap{display:flex;align-items:center;gap:8px}
 .checkbox-wrap input[type=checkbox]{width:17px;height:17px;accent-color:var(--accent);cursor:pointer}
@@ -1644,7 +1645,7 @@ static const char settingsForm1[] FLASHPROG = R"====(
       <label class='setting-label'>Current Password</label>
       <div style='display:flex;align-items:center;gap:10px'>
         <input type='password' name='current_ota_password' maxlength='39' class='setting-input' value=''>
-        <span class='setting-hint'>default: "heisha"</span>
+        <span class='setting-hint' style='white-space:nowrap'>default: "heisha"</span>
       </div>
     </div>
     <div class='setting-row'>
@@ -1669,7 +1670,7 @@ static const char settingsForm1[] FLASHPROG = R"====(
     <div class='setting-row'>
       <label class='setting-label'>Port</label>
       <input type='number' name='mqtt_port' maxlength='5' class='setting-input' value=''>
-      <div class='setting-desc'>Default 1883, with TLS usually 8883.</div>
+      <div class='setting-desc'>Default 1883, with TLS usually 8883. Ticking "Use TLS" switches between the two; any other port is left as it is.</div>
     </div>
     <div class='setting-row'>
       <label class='setting-label'>Username</label>
@@ -1679,6 +1680,7 @@ static const char settingsForm1[] FLASHPROG = R"====(
     <div class='setting-row'>
       <label class='setting-label'>Password</label>
       <input type='password' name='mqtt_password' maxlength='64' class='setting-input' value=''>
+      <div class='setting-desc'>Enter it again when you change the server, the stored password is only used for the current server.</div>
     </div>
   )===="  
   
@@ -1686,7 +1688,7 @@ static const char settingsForm1[] FLASHPROG = R"====(
   R"====(
 <div class='setting-row'>
   <label class='setting-label'>Use TLS (port 8883)</label>
-  <div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' id='mqtt_tls_enabled' name='mqtt_tls_enabled' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>Encrypted connection to the broker, checked with the root CA certificate below.</span></div>
+  <div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' id='mqtt_tls_enabled' name='mqtt_tls_enabled' value='enabled' onchange="var p=this.form.mqtt_port;if(this.checked&&(p.value=='1883'||p.value==''))p.value='8883';if(!this.checked&&p.value=='8883')p.value='1883';"></div><span class='setting-hint' style='display:block;margin-top:4px'>Encrypted connection to the broker, checked with the root CA certificate below.</span></div>
 </div>
 
 <div class='setting-row'>
@@ -1773,12 +1775,12 @@ static const char settingsForm2[] FLASHPROG = R"====(
     <div class='setting-row'><label class='setting-label'>Buffer, solar &amp; pool</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='topics_buffer_solar_pool' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>also dry concrete</span></div></div>
     <div class='setting-row'><label class='setting-label'>Bivalent</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='topics_bivalent' value='enabled'></div></div></div>
     <div class='setting-row'><label class='setting-label'>External control &amp; SG ready</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='topics_external_sgready' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>also demand control, optional PCB</span></div></div>
-    <div class='setting-row'><label class='setting-label'>Installer settings</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='topics_installer' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>static installer menu settings</span></div></div>
+    <div class='setting-row'><label class='setting-label'>Installer settings</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='topics_installer' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>static installer menu settings; also allows the installer commands (SET56 and up)</span></div></div>
   </div></div>
   <div class='panel' data-tab='advanced' style='margin-bottom:16px'>
   <div class='panel-header'><h3>Network options</h3></div>
   <div class='settings-grid'>
-    <div class='setting-row'><label class='setting-label'>WiFi hotspot when disconnected</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='hotspot' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>When the WiFi can't be reached HeishaMon opens the open hotspot HeishaMon-Setup. Disable to never open it.</span></div></div>
+    <div class='setting-row'><label class='setting-label'>WiFi hotspot after start</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='hotspot' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>When there is no connection after a start, HeishaMon opens the hotspot HeishaMon-Setup, which has no password. Once connected it stays closed until the next start, so after a change of your WiFi network power cycle HeishaMon to use it. Disable to never open it.</span></div></div>
   </div></div>
   <div class='panel' data-tab='system' style='margin-bottom:16px'>
   <div class='panel-header'><h3>Debug</h3></div>
@@ -1862,7 +1864,7 @@ static const char settingsForm2[] FLASHPROG = R"====(
   </div>
   </form>
   <div style='padding:0 20px 24px'>
-    <a href='/factoryreset' class='btn btn-danger' onclick="return confirm('Are you sure? This will erase all configuration.')">Factory Reset</a>
+    <form action='/factoryreset' method='POST' onsubmit="return confirm('Are you sure? This will erase all configuration.')"><button type='submit' class='btn btn-danger'>Factory Reset</button></form>
   </div>
 </div></div>
 )====";
@@ -1913,12 +1915,12 @@ static const char settingsForm2[] FLASHPROG = R"====(
     <div class='setting-row'><label class='setting-label'>Buffer, solar &amp; pool</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='topics_buffer_solar_pool' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>also dry concrete</span></div></div>
     <div class='setting-row'><label class='setting-label'>Bivalent</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='topics_bivalent' value='enabled'></div></div></div>
     <div class='setting-row'><label class='setting-label'>External control &amp; SG ready</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='topics_external_sgready' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>also demand control, optional PCB</span></div></div>
-    <div class='setting-row'><label class='setting-label'>Installer settings</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='topics_installer' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>static installer menu settings</span></div></div>
+    <div class='setting-row'><label class='setting-label'>Installer settings</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='topics_installer' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>static installer menu settings; also allows the installer commands (SET56 and up)</span></div></div>
   </div></div>
   <div class='panel' data-tab='advanced' style='margin-bottom:16px'>
   <div class='panel-header'><h3>Network options</h3></div>
   <div class='settings-grid'>
-    <div class='setting-row'><label class='setting-label'>WiFi hotspot when disconnected</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='hotspot' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>When the WiFi can't be reached HeishaMon opens the open hotspot HeishaMon-Setup. Disable to never open it.</span></div></div>
+    <div class='setting-row'><label class='setting-label'>WiFi hotspot after start</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='hotspot' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>When there is no connection after a start, HeishaMon opens the hotspot HeishaMon-Setup, which has no password. Once connected it stays closed until the next start, so after a change of your WiFi network power cycle HeishaMon to use it. Disable to never open it.</span></div></div>
     <div class='setting-row'><label class='setting-label'>Ethernet module (W5500)</label><div style='display:flex;align-items:center;gap:10px'><div class='checkbox-wrap'><input type='checkbox' name='ethernet' value='enabled'></div><span class='setting-hint' style='display:block;margin-top:4px'>Disable on boards without the ethernet module to skip the W5500 probe and leave GPIO10-15 untouched. Needs a reboot.</span></div></div>
   </div></div>
   <div class='panel' data-tab='system' style='margin-bottom:16px'>
@@ -2011,7 +2013,7 @@ static const char settingsForm2[] FLASHPROG = R"====(
   </div>
   </form>
   <div style='padding:0 20px 24px'>
-    <a href='/factoryreset' class='btn btn-danger' onclick="return confirm('Are you sure? This will erase all configuration.')">Factory Reset</a>
+    <form action='/factoryreset' method='POST' onsubmit="return confirm('Are you sure? This will erase all configuration.')"><button type='submit' class='btn btn-danger'>Factory Reset</button></form>
   </div>
 </div></div>
 )====";

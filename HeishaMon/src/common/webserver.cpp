@@ -718,6 +718,47 @@ static int webserver_parse_post(struct webserver_t *client, uint16_t size) {
   return 0;
 }
 
+static void webserver_free_origin(struct webserver_t *client) {
+  free(client->host);
+  client->host = NULL;
+  free(client->origin);
+  client->origin = NULL;
+}
+
+static int8_t webserver_keep_header(char **dst, const unsigned char *value, uint16_t len) {
+  if(*dst != NULL) {
+    /*
+     * Sent twice, or too long for the buffer and therefore
+     * received in parts. Never let that match.
+     */
+    (*dst)[0] = 0;
+    return 0;
+  }
+  if((*dst = (char *)malloc(len+1)) == NULL) {
+    return -1;
+  }
+  memcpy(*dst, value, len);
+  (*dst)[len] = 0;
+  return 0;
+}
+
+/*
+ * A browser adds an Origin header to each POST and websocket
+ * request. When it isn't the address of this device, the request
+ * was made by another website. Clients other than browsers don't
+ * send an Origin and are not affected.
+ */
+static uint8_t webserver_is_cross_site(struct webserver_t *client) {
+  if(client->origin == NULL) {
+    return 0;
+  }
+  if(client->host == NULL || client->host[0] == 0) {
+    return 1;
+  }
+  char *ptr = strstr(client->origin, "://");
+  return (ptr == NULL || strcasecmp(ptr+3, client->host) != 0) ? 1 : 0;
+}
+
 int8_t http_parse_request(struct webserver_t *client, uint8_t **buf, uint16_t *len) {
   uint16_t hasread = MIN(WEBSERVER_BUFFER_SIZE-client->ptr, *len);
   uint16_t lastptr = 0xFFFF, lastlen = 0xFFFF;
@@ -916,6 +957,16 @@ int8_t http_parse_request(struct webserver_t *client, uint8_t **buf, uint16_t *l
               memcpy(tmp, &client->buffer[x+1], args.len);
               client->totallen = atoi(tmp);
             }
+            if(strcasecmp_P((char *)args.name, PSTR("Host")) == 0) {
+              if(webserver_keep_header(&client->host, args.value, args.len) == -1) {
+                return -1;
+              }
+            }
+            if(strcasecmp_P((char *)args.name, PSTR("Origin")) == 0) {
+              if(webserver_keep_header(&client->origin, args.value, args.len) == -1) {
+                return -1;
+              }
+            }
             if(memcmp_P(args.name, PSTR("Sec-WebSocket-Version"), 21) == 0) {
               client->is_websocket = 1;
             }
@@ -939,7 +990,11 @@ int8_t http_parse_request(struct webserver_t *client, uint8_t **buf, uint16_t *l
                 memcpy(tmp, &client->buffer[x+1], args.len);
                 {
                   char *ptr = strstr(tmp, "boundary=");
-                  uint8_t pos = (ptr-tmp)+strlen("boundary=");
+                  if(ptr == NULL || ptr[strlen("boundary=")] == 0) {
+                    // without a boundary the body can't be parsed
+                    return -1;
+                  }
+                  uint16_t pos = (ptr-tmp)+strlen("boundary=");
                   memmove(&tmp[0], &tmp[pos], args.len-pos);
                   tmp[args.len-pos] = 0;
                   if((client->data.boundary = strdup(tmp)) == NULL) {
@@ -1249,7 +1304,7 @@ int http_parse_multipart_body(struct webserver_t *client, unsigned char *buf, ui
               if(ptr1 != NULL) {
                 uint16_t pos1 = (ptr1-client->buffer)+4;
                 uint16_t newlen = client->ptr-(pos1-pos);
-                memmove(&client->buffer[pos], &client->buffer[pos1], newlen);
+                memmove(&client->buffer[pos], &client->buffer[pos1], client->ptr-pos1);
                 client->ptr = newlen;
                 client->readlen += (pos1-pos);
                 client->substep = 7;
@@ -1267,8 +1322,14 @@ int http_parse_multipart_body(struct webserver_t *client, unsigned char *buf, ui
         case 6: {
           if(client->ptr >= 2) {
             unsigned char *ptr = strnstr(client->buffer, "\";", client->ptr);
-            if(ptr != NULL) {
-              unsigned char *ptr1 = strnstr(client->buffer, "\r\n", client->ptr);
+            unsigned char *eol = strnstr(client->buffer, "\"\r\n", client->ptr);
+            /*
+             * Only a "; on this header line belongs to this
+             * field, a later one is of the next field.
+             */
+            if(ptr != NULL && (eol == NULL || ptr < eol)) {
+              // Search from ptr like case 4 does, or they keep switching
+              unsigned char *ptr1 = strnstr(ptr, "\r\n", client->ptr-(ptr-client->buffer));
               if(ptr1 != NULL) {
                 client->substep = 4;
               } else {
@@ -1323,6 +1384,10 @@ int http_parse_multipart_body(struct webserver_t *client, unsigned char *buf, ui
               // error
               return -1; /*LCOV_EXCL_LINE*/
             }
+            if(pos < vlen+1) {
+              // the field name itself contains "\r\n--", so there is no value
+              return -1;
+            }
 			struct arguments_t args;
 			client->buffer[vlen] = 0;
 
@@ -1331,7 +1396,7 @@ int http_parse_multipart_body(struct webserver_t *client, unsigned char *buf, ui
 			args.len = pos-(vlen+1);
 
 			if(client->callback != NULL) {
-				uint8_t ret = client->callback(client, &args);
+				int8_t ret = client->callback(client, &args);
 				if(ret == -1) {
 					return -1;
 				}
@@ -1377,7 +1442,7 @@ int http_parse_multipart_body(struct webserver_t *client, unsigned char *buf, ui
               args.len = (client->ptr-ending)-(pos+1);
 		  
               if(client->callback != NULL) {
-                uint8_t ret = client->callback(client, &args);
+                int8_t ret = client->callback(client, &args);
                 if(ret == -1) {
                   return -1;
                 }
@@ -1545,7 +1610,8 @@ static uint16_t webserver_create_header(struct webserver_t *client, uint16_t cod
     client->step = WEBSERVER_CLIENT_WRITE;
   }
   i += snprintf_P((char *)&p[i], sizeof(buffer) - i, PSTR("Server: HeishaMon\r\n"));
-  i += snprintf_P((char *)&p[i], sizeof(buffer) - i, PSTR("Keep-Alive: timeout=15, max=100\r\n"));
+  // the connection is closed after every reply (no keep-alive): say so, or a client reuses it and its next request fails
+  i += snprintf_P((char *)&p[i], sizeof(buffer) - i, PSTR("Connection: close\r\n"));
   i += snprintf_P((char *)&p[i], sizeof(buffer) - i, PSTR("Content-Type: %s\r\n"), mimetype);
   i += snprintf_P((char *)&p[i], sizeof(buffer) - i, PSTR("Content-Length: %d\r\n\r\n"), len);
 
@@ -2084,7 +2150,8 @@ int8_t webserver_send(struct webserver_t *client, uint16_t code, char *mimetype,
       client->step = WEBSERVER_CLIENT_WRITE;
     }
 
-    i += snprintf((char *)&p[i], sizeof(buffer)-i, PSTR("Keep-Alive: timeout=15, max=100\r\n"));
+    // the connection is closed after every reply (no keep-alive): say so, or a client reuses it and its next request fails
+    i += snprintf((char *)&p[i], sizeof(buffer)-i, PSTR("Connection: close\r\n"));
     i += snprintf((char *)&p[i], sizeof(buffer)-i, PSTR("Content-Type: %s\r\n"), mimetype);
     i += snprintf((char *)&p[i], sizeof(buffer)-i, PSTR("Transfer-Encoding: chunked\r\n\r\n"));
 
@@ -2371,28 +2438,47 @@ int websocket_read(struct webserver_t *client, unsigned char *buf, ssize_t buf_l
   uint32_t packet_length = 0;
   int index_first_mask = 0;
   int index_first_data_byte = 0;
+
+  if(buf_len < 2) {
+    client->step = WEBSERVER_CLIENT_CLOSE;
+    return -1;
+  }
   int opcode = buf[0] & 0xF;
 
   memset(&mask, '\0', 4);
   packet_length = ((unsigned char)buf[1]) & 0x7F;
 
-  index_first_mask = 2;
+  /*
+   * The length in the frame comes from the client, so never read
+   * or write beyond the bytes that were actually received. Frames
+   * split over several segments are not supported.
+   */
+  index_first_mask = (packet_length == 126) ? 4 : ((packet_length == 127) ? 10 : 2);
+  if(buf_len < index_first_mask + 4) {
+    client->step = WEBSERVER_CLIENT_CLOSE;
+    return -1;
+  }
+
   if(packet_length == 126) {
-    index_first_mask = 4;
     packet_length = buf[2] << 8 | buf[3];
   } else if(packet_length == 127) {
     if(buf[2] != 0 || buf[3] != 0 || buf[4] != 0 || buf[5] != 0) {
       /*
        * Packet length too big
        */
+      client->step = WEBSERVER_CLIENT_CLOSE;
       return -1;
     } else {
-      packet_length = buf[6] << 24 | buf[7] << 16 | buf[8] << 8 | buf[9];
+      packet_length = (uint32_t)buf[6] << 24 | buf[7] << 16 | buf[8] << 8 | buf[9];
     }
-    index_first_mask = 10;
   }
   memcpy(mask, &buf[index_first_mask], 4);
   index_first_data_byte = index_first_mask + 4;
+
+  if(packet_length > (uint32_t)(buf_len - index_first_data_byte)) {
+    client->step = WEBSERVER_CLIENT_CLOSE;
+    return -1;
+  }
 
   for(i = index_first_data_byte, j = 0; i < buf_len && i < packet_length + index_first_data_byte; i++, j++) {
     buf[j] = buf[i] ^ mask[j % 4];
@@ -2437,6 +2523,24 @@ uint8_t webserver_sync_receive(struct webserver_t *client, uint8_t *rbuffer, uin
       return 0;
     }
     if(ret == 0) {
+      if(client->method == 1 || client->is_websocket == 1) {
+        client->crosssite = webserver_is_cross_site(client);
+      }
+      webserver_free_origin(client);
+      if(client->crosssite == 1) {
+        static const char refused[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        if(client->async == 1) {
+          tcp_write(client->pcb, refused, sizeof(refused)-1, TCP_WRITE_FLAG_COPY);
+          tcp_output(client->pcb);
+        } else {
+          client->client->write((unsigned char *)refused, sizeof(refused)-1);
+        }
+#if defined(ESP8266) || defined(ESP32)
+        loggingSerial.println(F("Refused a webserver request from another website"));
+#endif
+        client->step = WEBSERVER_CLIENT_CLOSE;
+        return 0;
+      }
       if(client->is_websocket == 1 && client->data.websockkey != NULL) {
         client->is_websocket = 1;
         client->lastping = millis();
@@ -2605,6 +2709,8 @@ void webserver_reset_client(struct webserver_t *client) {
   client->lastping = 0;
   client->content = 0;
   client->is_websocket = 0;
+  client->crosssite = 0;
+  webserver_free_origin(client);
   client->userdata = NULL;
 
   struct sendlist_t *tmp = NULL;

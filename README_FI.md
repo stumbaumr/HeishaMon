@@ -21,6 +21,7 @@ Nykyinen Arduino-softa pystyy kommunikoimaan Panasonicin Aquarea H-, J-, K-, L- 
 Jos haluat kääntää softan itse, niin lataa kaikki tarvittavat kirjastot ja muista myös filesystem-tuki ESP8266:lle Arduino IDE:ssä.
 
 Kun ensimmäisen kerran kytket virrat laitteeseen, kytkeydy HeishaMonin tarjoamaan avoimeen WiFi-hotspotiin, jota käytetään ensimmäisen käynnistyksen yhteydessä asetusten tekemiseen. Asetussivu löytyy osoitteesta http://192.168.4.1 ja sieltä voit määrittää WiFi-verkon ja MQTT-palvelimen asetukset. \
+Hotspot avautuu myös, jos määritettyyn WiFi-verkkoon ei saada yhteyttä käynnistyksen jälkeen. Kun yhteys on kerran saatu, hotspot pysyy suljettuna seuraavaan käynnistykseen asti. Jos WiFi-verkkosi muuttuu, katkaise HeishaMonin virta hetkeksi, jotta hotspot avautuu uudelleen. \
 
 Kun olet tehnyt asetukset, laite käynnistyy uudestaan ja liittyy määrittelemääsi WiFi-verkkoon. Se alkaa kyselemään lämpöpumpulta tietoja säännöllisesti ja raportoi tiedot MQTT-palvelimelle. GPIO13/GPIO15-pinnejä käytetään tiedonsiirtoon ja voit pitää tietokoneesi kytkettynä USB-portissa, jos haluat lukea debug-tietoja tai päivittää firmwarea. \
 Serial 1 (GPIO2) voidaan liittää toiseen sarjaväylään (vain GND ja TX laitteelta) debug-tietojen lukemiseen.
@@ -31,7 +32,7 @@ Voit myös liittää 1-wire sensorin GPIO4-liitäntään ja sen arvo raporoidaan
 
 HeishaMon voi myös lukea kahden kWh-mittarin S0-portista sähkönkulutusta. Kytke GPIO12 ja GND kWh-mittarin S0-liitäntään ja jos tarvitset vielä toisen liitännän käytä GPIO14:ta siihen. Kulutus raportoidaan MQTT-aiheiden 'panasonic_heat_pump/s0/Watt/1' ja 'panasonic_heat_pump/s0/Watt/2' alla sekä JSON-tulosteessa. Hetkellisen tehon sijasta näet kulutuksen (kWh), jos vaihdat topiciin 'Watt'in sijasta 'Watthour', tai kokonaiskulutuksen 'WatthourTotal'-arvolla. WatthourTotal-arvon synkronoimiseksi kWh-mittarisi kanssa julkaise oikea arvo MQTT:llä topiciin panasonic_heat_pump/s0/WatthourTotal/1 tai panasonic_heat_pump/s0/WatthourTotal/2 'retain'-optiolla laitteen käynnistyksen aikana.
 
-Firmwaren voi päivittää laitteen konfigurointisivun kautta kirjautumalla tunnuksella 'admin' ja valitsemallasi salasanalla (oletus on 'heisha').
+Firmwaren voi päivittää laitteen konfigurointisivun firmware-valikosta. Verkkokäyttöliittymässä ei ole kirjautumista, joten käytä HeishaMonia vain luotetussa verkossa.
 
 JSON-muodossa lämpöpumpun tilan voi hakea osoitteesta http://heishamon.local/json (korvaa heishamon.local laitteesi IP-osoitteella, jos MDNS ei toimi verkossasi).
 
